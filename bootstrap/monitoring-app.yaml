@@ -14,6 +14,7 @@ spec:
 
     helm:
       releaseName: monitoring
+      skipCrds: true
 
   destination:
     server: https://kubernetes.default.svc
@@ -27,4 +28,3 @@ spec:
     syncOptions:
       - CreateNamespace=true
       - ServerSideApply=true
-      - Replace=true
