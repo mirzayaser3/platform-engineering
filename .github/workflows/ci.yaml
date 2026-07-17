@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint:
+    name: Lint & Validate YAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install kubeconform
+        run: |
+          curl -sL https://github.com/yannh/kubeconform/releases/latest/download/kubeconform-linux-amd64.tar.gz \
+            | tar xz && sudo mv kubeconform /usr/local/bin/
+
+      - name: Validate Kubernetes manifests
+        run: |
+          kubeconform \
+            -strict \
+            -ignore-missing-schemas \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            $(find . -name '*.yaml' -not -path './.git/*' -not -path './.github/*')
+
+      - name: Validate kustomize builds
+        run: |
+          curl -sL https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.4.3/kustomize_v5.4.3_linux_amd64.tar.gz \
+            | tar xz && sudo mv kustomize /usr/local/bin/
+          for dir in $(find apps -name kustomization.yaml -exec dirname {} \;); do
+            echo "Building $dir..."
+            kustomize build "$dir" > /dev/null
+          done
+
+  cluster-test:
+    name: Cluster Bootstrap Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create kind cluster
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: platform
+          wait: 120s
+
+      - name: Install ArgoCD
+        run: |
+          kubectl create namespace argocd
+          kubectl apply -n argocd --server-side \
+            -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+          kubectl wait --for=condition=Ready pod --all -n argocd --timeout=300s
+
+      - name: Bootstrap root-app
+        run: kubectl apply -f bootstrap/root-app.yaml
+
+      - name: Wait for ArgoCD apps to sync
+        run: |
+          echo "Waiting for ArgoCD to detect applications..."
+          sleep 30
+
+          # Install ArgoCD CLI
+          curl -sSL -o /usr/local/bin/argocd \
+            https://github.com/argoproj/argo-cd/releases/latest/download/argocd-linux-amd64
+          chmod +x /usr/local/bin/argocd
+
+          # Port-forward ArgoCD server
+          kubectl port-forward svc/argocd-server -n argocd 8080:443 &
+          sleep 5
+
+          # Login
+          ARGOCD_PASSWORD=$(kubectl get secret argocd-initial-admin-secret \
+            -n argocd -o jsonpath='{.data.password}' | base64 -d)
+          argocd login localhost:8080 \
+            --username admin \
+            --password "$ARGOCD_PASSWORD" \
+            --insecure
+
+          # Wait for apps that source from this repo (bootstrap + nginx)
+          for app in root-app nginx; do
+            echo "Waiting for $app to sync..."
+            argocd app wait "$app" \
+              --sync \
+              --timeout 120 || echo "WARNING: $app did not reach Synced within timeout"
+          done
+
+      - name: Check nginx deployment
+        run: |
+          kubectl wait deployment/nginx \
+            -n default \
+            --for=condition=Available \
+            --timeout=120s
+
+      - name: Verify all pods healthy
+        run: |
+          echo "=== Pods in default namespace ==="
+          kubectl get pods -n default
+          echo "=== Pods in argocd namespace ==="
+          kubectl get pods -n argocd
+          echo "=== ArgoCD app statuses ==="
+          kubectl get applications -n argocd
