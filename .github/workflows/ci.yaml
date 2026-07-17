@@ -51,7 +51,7 @@ jobs:
       - name: Install ArgoCD
         run: |
           kubectl create namespace argocd
-          kubectl apply -n argocd \
+          kubectl apply -n argocd --server-side \
             -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
           kubectl wait --for=condition=Ready pod --all -n argocd --timeout=300s
 
