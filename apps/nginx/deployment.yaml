@@ -14,6 +14,6 @@ spec:
     spec:
       containers:
       - name: nginx
-        image: nginx:latest
+        image: mirzayaser3/platform-nginx:latest
         ports:
         - containerPort: 80
