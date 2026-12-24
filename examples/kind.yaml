@@ -1,5 +1,0 @@
-# Quick, ephemeral lab. Data disappears if the pod is replaced.
-persistence:
-  enabled: false
-fixture:
-  enabled: true
